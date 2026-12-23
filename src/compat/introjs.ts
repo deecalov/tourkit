@@ -7,7 +7,13 @@
  */
 import { resolveStorage } from "../core/storage";
 import type { Placement, StepInput, TourOptionsInput } from "../core/types";
-import { createHints, fromHintAttributes, type Hints, type MarkerAnchor } from "../hints";
+import {
+  createHints,
+  fromHintAttributes,
+  type HintInput,
+  type Hints,
+  type MarkerAnchor,
+} from "../hints";
 import { createTour, type Tour } from "../tour/tour";
 import { isElementHidden } from "../ui/dom";
 
@@ -464,32 +470,144 @@ export class CompatTour {
   onBeforeExit = this.onbeforeexit;
   onstart = (callback: AnyCallback) => this._registerCallback("start", callback);
   onStart = this.onstart;
+
+  /* Before intro.js 8 one object drove both tours and hints: code written for
+     it calls introJs().addHints(). Forwarded to a lazily created CompatHints. */
+  private _legacyHints: CompatHints | null = null;
+
+  private _hint(run: (hints: CompatHints) => unknown): this {
+    this._legacyHints ??= new CompatHints(this._root);
+    run(this._legacyHints.setOptions(this._raw));
+    return this;
+  }
+
+  addHints = () => this._hint((h) => h.addHints());
+  addHint = (hint: IntroHint) => this._hint((h) => h.addHint(hint));
+  showHint = (index: number) => this._hint((h) => h.showHint(index));
+  showHints = () => this._hint((h) => h.showHints());
+  hideHint = (index: number) => this._hint((h) => h.hideHint(index));
+  hideHints = () => this._hint((h) => h.hideHints());
+  removeHint = (index: number) => this._hint((h) => h.removeHint(index));
+  removeHints = () => this._hint((h) => h.removeHints());
+  showHintDialog = (index: number) => this._hint((h) => h.showHintDialog(index));
+  hideHintDialog = () => this._hint((h) => h.hideHintDialog());
+  onhintclick = (callback: AnyCallback) => this._hint((h) => h.onhintclick(callback));
+  onhintclose = (callback: AnyCallback) => this._hint((h) => h.onhintclose(callback));
+  onhintsadded = (callback: AnyCallback) => this._hint((h) => h.onhintsadded(callback));
 }
 
 /* ----------------------------- compat hints -------------------------------- */
 
+interface IntroHint {
+  element?: string | Element | null;
+  hint?: string;
+  hintPosition?: string;
+  /** Side of the marker the dialog opens on. */
+  position?: string;
+}
+
 export class CompatHints {
+  private _raw: IntroOptions & { hints?: IntroHint[] } = {};
   private _hints: Hints | null = null;
+  /** Rendered hints in intro.js shape: configured ones or the scanned markup. */
+  private _items: IntroHint[] = [];
   private readonly _root: ParentNode;
   private readonly _callbacks = new Map<string, AnyCallback>();
 
-  constructor(elementOrSelector?: string | Element) {
+  constructor(elementOrSelector?: string | ParentNode) {
     this._root =
       typeof elementOrSelector === "string"
         ? (document.querySelector(elementOrSelector) ?? document)
         : (elementOrSelector ?? document);
   }
 
-  /** intro.js `addHints()`: renders hints from `data-hint` attributes. */
+  /** Takes effect on the next `addHints()` / `render()`. */
+  setOptions(options: IntroOptions & { hints?: IntroHint[] }): this {
+    this._raw = { ...this._raw, ...options };
+    return this;
+  }
+
+  setOption(key: string, value: unknown): this {
+    return this.setOptions({ [key]: value });
+  }
+
+  getOption(key: string): unknown {
+    return this._raw[key];
+  }
+
+  setHints(hints: IntroHint[]): this {
+    return this.setOptions({ hints });
+  }
+
+  /** Adds a hint; on a rendered instance its marker appears immediately. */
+  addHint(hint: IntroHint): this {
+    if (this._hints) {
+      this._items = [...this._items, hint];
+      this._hints.add(this._mapHint(hint));
+      return this;
+    }
+    return this.setHints([...(this._raw.hints ?? []), hint]);
+  }
+
+  /** Rendered hints in intro.js shape, or the configured ones before rendering. */
+  getHints(): IntroHint[] {
+    return [...(this._hints ? this._items : (this._raw.hints ?? []))];
+  }
+
+  getHint(index: number): IntroHint | undefined {
+    return this.getHints()[index];
+  }
+
+  isActive(): boolean {
+    return this._raw["isActive"] !== false;
+  }
+
+  isRendered(): boolean {
+    return this._hints !== null;
+  }
+
+  private _mapHint(hint: IntroHint): HintInput {
+    return {
+      target: hint.element ?? (() => null),
+      content: hint.hint ?? "",
+      markerPosition: mapIntroHintPosition(hint.hintPosition),
+      placement: mapIntroPosition(hint.position),
+    };
+  }
+
+  /** Renders the configured hints, or the `data-hint` markup without any. */
   addHints(): this {
-    if (this._hints) return this;
+    if (this._hints || !this.isActive()) return this;
 
-    const inputs = fromHintAttributes(this._root).map((input) => ({
-      ...input,
-      markerPosition: mapIntroHintPosition(input.markerPosition as string | undefined),
-    }));
+    const raw = this._raw;
+    const text = (key: string) => (typeof raw[key] === "string" ? raw[key] : undefined);
+    let inputs: HintInput[];
+    if (raw.hints?.length) {
+      this._items = [...raw.hints];
+      inputs = this._items.map((hint) => this._mapHint(hint));
+    } else {
+      inputs = fromHintAttributes(this._root).map((input) => ({
+        ...input,
+        markerPosition: mapIntroHintPosition(input.markerPosition as string | undefined),
+      }));
+      this._items = inputs.map((input) => ({
+        element: input.target as Element,
+        hint: input.content,
+        hintPosition: input.markerPosition,
+      }));
+    }
+    // Nothing to render must not fall back to createHints' own document scan.
+    if (inputs.length === 0) return this;
 
-    this._hints = createHints({ hints: inputs });
+    this._hints = createHints({
+      hints: inputs,
+      markerPosition: mapIntroHintPosition(text("hintPosition")),
+      placement: mapIntroPosition(text("tooltipPosition")),
+      marker: { pulse: raw["hintAnimation"] !== false },
+      popover: { button: raw["hintShowButton"] !== false, buttonLabel: text("hintButtonLabel") },
+      allowHTML: raw["tooltipRenderAsHtml"] === true,
+      sanitize: typeof raw["sanitize"] === "function" ? (raw["sanitize"] as never) : undefined,
+    });
     // intro.js payloads: hintclick(element, hint, index), hintclose(index).
     this._hints.on(
       "open",
@@ -531,6 +649,16 @@ export class CompatHints {
 
   showHintDialog(index: number): this {
     this._hints?.open(index);
+    return this;
+  }
+
+  hideHintDialog(): this {
+    this._hints?.close();
+    return this;
+  }
+
+  refresh(): this {
+    this._hints?.refresh();
     return this;
   }
 

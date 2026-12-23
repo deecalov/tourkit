@@ -180,3 +180,87 @@ describe("introJs.hint()", () => {
     }).not.toThrow();
   });
 });
+
+describe("introJs.hint() configured from JavaScript", () => {
+  const items = [
+    { element: "#a", hint: "Configured A", hintPosition: "top-right" },
+    { element: "#b", hint: "Configured B" },
+  ];
+  const text = () => document.querySelector(".tk-hint-popover__content")?.textContent;
+
+  beforeEach(() => {
+    document.body.innerHTML = `<div id="a"></div><div id="b"></div><div id="c"></div>`;
+    document.querySelectorAll(".tk-root").forEach((el) => el.remove());
+  });
+
+  it("setOptions({ hints }) renders them with the mapped options", () => {
+    const hints = introJs.hint().setOptions({ hints: items, hintButtonLabel: "OK" });
+    hints.render();
+
+    expect(markers()).toHaveLength(2);
+    hints.showHintDialog(0);
+    expect(text()).toBe("Configured A");
+    expect(document.querySelector(".tk-hint-popover__button")?.textContent).toBe("OK");
+
+    hints.hideHintDialog();
+    expect(text()).toBeUndefined();
+    hints.removeHints();
+  });
+
+  it("hintShowButton and hintAnimation map onto the popover and the marker", () => {
+    const hints = introJs
+      .hint()
+      .setOption("hints", items)
+      .setOption("hintShowButton", false)
+      .setOption("hintAnimation", false)
+      .addHints();
+    hints.showHintDialog(1);
+
+    expect(document.querySelector(".tk-hint-popover__button")).toBeNull();
+    expect(markers()[0]!.classList.contains("tk-hint--static")).toBe(true);
+    hints.removeHints();
+  });
+
+  it("addHint() works before and after rendering; getHints() reports the items", () => {
+    const hints = introJs.hint().addHint(items[0]!);
+    hints.addHints();
+    hints.addHint({ element: "#c", hint: "Added later" });
+
+    expect(markers()).toHaveLength(2);
+    expect(hints.getHints().map((item) => item.hint)).toEqual(["Configured A", "Added later"]);
+    expect(hints.getHint(1)?.element).toBe("#c");
+    hints.removeHints();
+    expect(hints.isRendered()).toBe(false);
+  });
+
+  it("isActive: false renders nothing", () => {
+    const hints = introJs.hint().setOptions({ hints: items, isActive: false }).addHints();
+    expect(hints.isActive()).toBe(false);
+    expect(markers()).toHaveLength(0);
+  });
+});
+
+describe("hint methods on introJs() (pre-8 style)", () => {
+  it("addHints() and friends work on the tour object", () => {
+    markup();
+    const clicked = vi.fn();
+    const intro = introJs().onhintclick(clicked).addHints();
+    expect(markers()).toHaveLength(2);
+
+    intro.showHintDialog(1);
+    expect(clicked).toHaveBeenCalledOnce();
+    intro.hideHints();
+    expect([...markers()].every((m) => m.classList.contains("tk-hint--hidden"))).toBe(true);
+    intro.removeHints();
+    expect(markers()).toHaveLength(0);
+  });
+
+  it("takes hints from setOptions of the tour object", () => {
+    markup();
+    const intro = introJs()
+      .setOptions({ hints: [{ element: "#a", hint: "From options" }] })
+      .addHints();
+    expect(markers()).toHaveLength(1);
+    intro.removeHints();
+  });
+});
