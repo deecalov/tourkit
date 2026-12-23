@@ -83,6 +83,9 @@ export function getPersistedProgress(key: string, storage?: StorageKind): number
  */
 const activeTours = new Set<Tour>();
 
+/** The latest `start({ replace: true })`; an earlier one still waiting gives up. */
+let latestReplace: object | null = null;
+
 /**
  * Creates a tour instance. Safe to call in SSR environments: the DOM is only
  * touched by `start()`, which no-ops (with a warning) outside the browser.
@@ -90,6 +93,11 @@ const activeTours = new Set<Tour>();
 export function createTour(input: TourOptionsInput = {}): Tour {
   let options = mergeOptions(getDefaultOptions(), input);
   let optedOut = false;
+  /**
+   * Bumped by destroy() and exit(). A start() still waiting for the tours it
+   * replaces is not in the engine's queue yet, so nothing else would stop it.
+   */
+  let attempt = 0;
 
   const showOnceStorage = () => resolveStorage(options.showOnce?.storage);
 
@@ -209,16 +217,18 @@ export function createTour(input: TourOptionsInput = {}): Tour {
       }
 
       const others = [...activeTours].filter((other) => other !== tour);
-      if (others.length > 0) {
-        if (startOptions?.replace) {
-          // Awaited: the previous root (and its focus trap) must be gone
-          // before this one mounts, or Tab and Esc land on the wrong tour.
-          await Promise.all(others.map((other) => other.exit(true)));
-        } else {
-          console.warn(
-            "[tourkit] another tour is already running; exit it first (or use start({ replace: true })) to avoid two overlays and two focus traps."
-          );
-        }
+      if (startOptions?.replace) {
+        const mine = attempt;
+        const request = (latestReplace = {});
+        // Awaited: the previous root (and its focus trap) must be gone
+        // before this one mounts, or Tab and Esc land on the wrong tour.
+        await Promise.all(others.map((other) => other.exit(true)));
+        // Several clicks on a launcher end up here together: the last one wins.
+        if (request !== latestReplace || mine !== attempt) return false;
+      } else if (others.length > 0) {
+        console.warn(
+          "[tourkit] another tour is already running; exit it first (or use start({ replace: true })) to avoid two overlays and two focus traps."
+        );
       }
 
       let startAt = 0;
@@ -228,12 +238,16 @@ export function createTour(input: TourOptionsInput = {}): Tour {
       }
 
       const steps = normalizeSteps(resolveStepInputs(), options);
+      // Registered before the first await: a tour started in the meantime has
+      // to see this one, or both end up on screen.
+      activeTours.add(tour);
       const started = await engine.start(steps, startAt);
-      if (started) activeTours.add(tour);
+      if (!started && !engine.isActive) activeTours.delete(tour);
       return started;
     },
 
     exit(force = false) {
+      attempt += 1;
       return engine.exit(force);
     },
 
@@ -242,6 +256,7 @@ export function createTour(input: TourOptionsInput = {}): Tour {
     },
 
     destroy() {
+      attempt += 1;
       renderer.destroyNow();
       engine.forceIdle();
       engine.events.removeAll();

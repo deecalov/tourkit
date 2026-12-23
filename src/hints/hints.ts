@@ -4,9 +4,11 @@ import { DEFAULT_HINT_DISMISS, definedOnly, defaultScroll } from "../core/option
 import { resolveStorage, type StorageKind } from "../core/storage";
 import type { Labels, Placement, ScrollOptions, Side, TargetRef } from "../core/types";
 import { createAutoUpdater, type AutoUpdater } from "../geometry/autoUpdate";
+import { createClipper } from "../geometry/clip";
 import { isPlacement, resolvePlacement } from "../geometry/placement";
 import { targetRect, viewportRect, type Rect } from "../geometry/rect";
 import { scrollTargetIntoView } from "../geometry/scrollIntoView";
+import { watchDom } from "../geometry/watchDom";
 import { h, isElementHidden, nextId, plainText, setContent } from "../ui/dom";
 import { activeElement, trapFocus } from "../ui/focus";
 import { acquireHostClass, HINTS_OPEN_CLASS } from "../ui/hostFlags";
@@ -143,6 +145,9 @@ function readAnchor(el: Element): MarkerAnchor | undefined {
   return undefined;
 }
 
+/** Marker diameter in styles.css, for a popover whose marker is not displayed. */
+const MARKER_SIZE = 18;
+
 /** Collects hints declared in HTML via `data-hint*` attributes. */
 export function fromHintAttributes(root?: ParentNode): HintInput[] {
   if (root === undefined && typeof document === "undefined") {
@@ -209,6 +214,10 @@ export function createHints(options: HintsOptions = {}): Hints {
   let openIndex: number | null = null;
   let markers: Array<HTMLButtonElement | null> = [];
   let updater: AutoUpdater | null = null;
+  /** What each hint's target resolved to at the last sync; `null` while missing. */
+  let targets: Array<Element | null> = [];
+  let clip = createClipper();
+  let stopWatching: (() => void) | null = null;
   let stopDocListeners: (() => void) | null = null;
   let releaseTrap: (() => void) | null = null;
   let releaseHostClass: (() => void) | null = null;
@@ -243,39 +252,77 @@ export function createHints(options: HintsOptions = {}): Hints {
 
   const isRtl = () => root !== null && getComputedStyle(root).direction === "rtl";
 
+  /**
+   * Resolves every target again and keeps the observers on the current nodes:
+   * a re-render replaces them, and watching a dead one would miss every change
+   * after that. While a target is missing, the DOM is watched for its mount.
+   */
+  const syncTargets = () => {
+    const next = hints.map((hint) => {
+      const el = resolveTarget(hint.target, options.root);
+      return el?.isConnected ? el : null;
+    });
+    if (next.length !== targets.length || next.some((el, i) => el !== targets[i])) {
+      targets = next;
+      updater?.setElements(next);
+    }
+
+    if (root && hints.some((hint, i) => !hint.dismissed && !next[i])) {
+      // Mounts only: a target that exists but is hidden is already observed.
+      stopWatching ??= watchDom(options.root, syncAll, false);
+    } else {
+      stopWatching?.();
+      stopWatching = null;
+    }
+  };
+
+  /** Where the marker belongs; `null` when the target is not rendered. */
+  const anchorPoint = (index: number, rtl: boolean) => {
+    const el = targets[index];
+    if (!el) return null;
+    // A connected but hidden target (display: none) reports a zero rect at
+    // the origin — hide the marker instead of pinning a dot to (0,0).
+    const rect = targetRect(el);
+    if (rect.width === 0 && rect.height === 0) return null;
+
+    const visible = clip(el, rect);
+    const { x, y } = markerAnchorPoint(visible, hints[index]!.markerPosition, rtl);
+    return {
+      x: Math.round(x),
+      y: Math.round(y),
+      // Scrolled out of its container: the dot would float over other content.
+      shown: visible === rect || (visible.width > 0 && visible.height > 0),
+    };
+  };
+
   const positionMarker = (index: number, rtl = isRtl()) => {
     const marker = markers[index];
     const hint = hints[index];
     if (!marker || !hint) return;
 
-    const el = resolveTarget(hint.target, options.root);
-    if (!el || !el.isConnected) {
-      if (marker.style.display !== "none") marker.style.display = "none";
-      return;
-    }
-
-    const rect = targetRect(el);
-    // A connected but hidden target (display: none) reports a zero rect at
-    // the origin — hide the marker instead of pinning a dot to (0,0).
-    if (rect.width === 0 && rect.height === 0) {
+    const point = anchorPoint(index, rtl);
+    if (!point?.shown) {
       if (marker.style.display !== "none") marker.style.display = "none";
       return;
     }
 
     if (!hint.dismissed && marker.style.display !== "") marker.style.display = "";
-    const point = markerAnchorPoint(rect, hint.markerPosition, rtl);
-    const left = `${Math.round(point.x)}px`;
-    const top = `${Math.round(point.y)}px`;
+    const left = `${point.x}px`;
+    const top = `${point.y}px`;
     if (marker.style.left !== left) marker.style.left = left;
     if (marker.style.top !== top) marker.style.top = top;
   };
 
   const positionPopover = (rtl = isRtl()) => {
     if (!popover || openIndex === null) return;
-    const marker = markers[openIndex];
-    if (!marker) return;
+    // Anchored to the point, not to the marker element: that one has no box
+    // while hidden, and the popover would land in the corner of the screen.
+    // With the target gone the popover stays where it is.
+    const point = anchorPoint(openIndex, rtl);
+    if (!point) return;
 
-    const anchor = targetRect(marker);
+    const side = markers[openIndex]?.offsetWidth || MARKER_SIZE;
+    const anchor = { x: point.x - side / 2, y: point.y - side / 2, width: side, height: side };
     const size = { width: popover.offsetWidth, height: popover.offsetHeight };
     const resolved = resolvePlacement(
       hints[openIndex]!.placement,
@@ -292,6 +339,7 @@ export function createHints(options: HintsOptions = {}): Hints {
   };
 
   const syncAll = () => {
+    syncTargets();
     const rtl = isRtl();
     hints.forEach((_, i) => positionMarker(i, rtl));
     positionPopover(rtl);
@@ -329,15 +377,21 @@ export function createHints(options: HintsOptions = {}): Hints {
       close();
       return;
     }
+
+    // Nothing to point at: the popover would open in the corner of the screen.
+    const target = resolveTarget(hint.target, options.root);
+    if (!target?.isConnected || isElementHidden(target)) {
+      console.warn(`[tourkit] hint "${hint.id}" not opened: its target is missing or hidden.`);
+      return;
+    }
     close();
 
     // Scrolling before measuring: the popover is placed against the marker,
     // which the auto-updater re-anchors to the target as the page moves.
     if (openOptions?.scroll ?? scrollOnOpen) {
-      const el = resolveTarget(hint.target, options.root);
-      if (el) scrollTargetIntoView(el, { ...defaultScroll, ...definedOnly(options.scroll) });
-      syncAll();
+      scrollTargetIntoView(target, { ...defaultScroll, ...definedOnly(options.scroll) });
     }
+    syncAll();
 
     openIndex = index;
     marker.setAttribute("aria-expanded", "true");
@@ -439,11 +493,6 @@ export function createHints(options: HintsOptions = {}): Hints {
     markers.forEach((marker, i) => marker?.setAttribute("data-hint-index", String(i)));
   };
 
-  /** Updates the set of observed targets (markers follow them on scroll/resize). */
-  const syncObserved = () => {
-    updater?.setElements(hints.map((hintItem) => resolveTarget(hintItem.target, options.root)));
-  };
-
   const api: Hints = {
     render() {
       if (root || typeof document === "undefined") return api;
@@ -467,7 +516,6 @@ export function createHints(options: HintsOptions = {}): Hints {
       (options.container ?? document.body).append(root);
 
       updater = createAutoUpdater(syncAll);
-      syncObserved();
       syncAll();
 
       const onDocClick = (e: MouseEvent) => {
@@ -503,7 +551,7 @@ export function createHints(options: HintsOptions = {}): Hints {
       root!.append(marker);
 
       resyncIndexes();
-      syncObserved();
+      syncTargets();
       const index = hints.length - 1;
       positionMarker(index);
       return index;
@@ -522,7 +570,7 @@ export function createHints(options: HintsOptions = {}): Hints {
       if (openIndex !== null && index < openIndex) openIndex -= 1;
 
       resyncIndexes();
-      syncObserved();
+      syncTargets();
     },
 
     open,
@@ -554,7 +602,10 @@ export function createHints(options: HintsOptions = {}): Hints {
       void events.emit("dismiss", { index, hint });
     },
 
-    refresh: syncAll,
+    refresh() {
+      clip = createClipper();
+      syncAll();
+    },
 
     destroy() {
       releaseTrap?.();
@@ -562,6 +613,9 @@ export function createHints(options: HintsOptions = {}): Hints {
       close();
       updater?.stop();
       updater = null;
+      stopWatching?.();
+      stopWatching = null;
+      targets = [];
       stopDocListeners?.();
       stopDocListeners = null;
       root?.remove();

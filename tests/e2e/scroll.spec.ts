@@ -1,7 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
+import { openPage } from "./dist";
 
 /**
  * Scrolling to targets and scroll locking against real layout — jsdom has
@@ -13,24 +11,6 @@ import { expect, test, type Page } from "@playwright/test";
  * classic scrollbar to be meaningful, so keep it.
  */
 test.use({ launchOptions: { ignoreDefaultArgs: ["--hide-scrollbars"] } });
-
-const distDir = resolve(dirname(fileURLToPath(import.meta.url)), "../../dist");
-
-const bundle = (file: string): string => {
-  const path = resolve(distDir, file);
-  if (!existsSync(path)) {
-    throw new Error(`${file} is missing — run "npm run build" before the e2e suite.`);
-  }
-  return readFileSync(path, "utf8");
-};
-
-async function openPage(page: Page, body: string): Promise<void> {
-  await page.setContent(
-    `<!doctype html><html><head><meta charset="utf-8"></head><body>${body}</body></html>`
-  );
-  await page.addStyleTag({ content: bundle("styles.css") });
-  await page.addScriptTag({ content: bundle("index.global.js") });
-}
 
 test.describe("scrolling and scroll locking", () => {
   for (const gutter of ["stable", "auto"]) {

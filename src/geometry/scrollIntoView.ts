@@ -1,11 +1,9 @@
 import type { ScrollOptions } from "../core/types";
+import { prefersReducedMotion } from "../ui/dom";
+import { parentOf } from "./clip";
 import { viewportRect } from "./rect";
 
 const SIDES = ["top", "right", "bottom", "left"] as const;
-
-/** Parent element, crossing shadow boundaries (the host's scrollers clip too). */
-const parentOf = (el: Element): Element | null =>
-  el.parentElement ?? (el.getRootNode() as Partial<ShadowRoot>).host ?? null;
 
 /**
  * True when the element is fully inside the viewport, minus the comfort
@@ -57,6 +55,9 @@ function isComfortablyVisible(el: Element, [top, right, bottom, left]: number[])
  * per side, in the visibility check as well. Longhands are set and restored
  * one by one: restoring through the shorthand would wipe an inline
  * `scroll-margin-top` of the page.
+ *
+ * Under `prefers-reduced-motion` the jump is instant: an explicit
+ * `behavior: "smooth"` animates regardless of that preference.
  */
 export function scrollTargetIntoView(el: Element, options: ScrollOptions): void {
   if (options.block === "off" || typeof (el as HTMLElement).scrollIntoView !== "function") return;
@@ -82,7 +83,11 @@ export function scrollTargetIntoView(el: Element, options: ScrollOptions): void 
   if (temporary) apply(host.map((m) => `${Math.max(m, pad)}px`));
 
   try {
-    el.scrollIntoView({ block: options.block, inline: "nearest", behavior: options.behavior });
+    el.scrollIntoView({
+      block: options.block,
+      inline: "nearest",
+      behavior: prefersReducedMotion() ? "instant" : options.behavior,
+    });
   } finally {
     if (temporary) apply(previous);
   }

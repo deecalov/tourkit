@@ -2,12 +2,15 @@ import { resolveTarget, type EngineDelegate } from "../core/engine";
 import { formatLabel } from "../core/options";
 import type { Direction, StepContext, TourOptions, WaitForTargetOptions } from "../core/types";
 import { createAutoUpdater, type AutoUpdater } from "../geometry/autoUpdate";
+import { createClipper } from "../geometry/clip";
 import { inflate, rectsEqual, targetRect, viewportRect, type Rect } from "../geometry/rect";
 import { scrollTargetIntoView } from "../geometry/scrollIntoView";
-import { caf, h, inHintPopover, prefersReducedMotion, raf } from "./dom";
+import { watchDom } from "../geometry/watchDom";
+import { h, inHintPopover, plainText, prefersReducedMotion, raf } from "./dom";
 import { activeElement, rememberFocus } from "./focus";
 import { acquireHostClass, TOUR_ACTIVE_CLASS } from "./hostFlags";
 import { SpotlightOverlay } from "./overlay";
+import { mountRoot, type RootHost } from "./root";
 import { lockDocumentScroll } from "./scrollLock";
 import { TooltipView } from "./tooltip";
 
@@ -58,6 +61,7 @@ function ownsNavigationKeys(el: Element | null): boolean {
  */
 export class TourRenderer implements EngineDelegate {
   private _root: HTMLDivElement | null = null;
+  private _host: RootHost | null = null;
   private _overlay: SpotlightOverlay | null = null;
   private _tooltip: TooltipView | null = null;
   /** One guard per cutout (main stage + step.highlight extras), lazily pooled. */
@@ -65,6 +69,12 @@ export class TourRenderer implements EngineDelegate {
   private _live: HTMLDivElement | null = null;
 
   private _ctx: StepContext | null = null;
+  /** Direction the current step was entered in; a skipped step continues it. */
+  private _direction: Direction = "forward";
+  /** Cuts target rects down to what their scrollers show; renewed per step. */
+  private _clip = createClipper();
+  /** The current step had a usable target at the last sync. */
+  private _anchored = false;
   /** One set of scroll/resize listeners for the whole tour (created on mount);
    *  only the observed element list changes between steps. */
   private _autoUpdater: AutoUpdater | null = null;
@@ -174,7 +184,7 @@ export class TourRenderer implements EngineDelegate {
     });
 
     this._root.append(this._overlay.el, this._tooltip.el, this._live);
-    (o.container ?? document.body).append(this._root);
+    this._host = mountRoot(this._root, o.container);
 
     if (o.modal) {
       this._tooltip.el.setAttribute("aria-modal", "true");
@@ -189,11 +199,14 @@ export class TourRenderer implements EngineDelegate {
     raf(() => this._root?.classList.add("tk-root--visible"));
   }
 
-  showStep(ctx: StepContext, _direction: Direction): void {
+  showStep(ctx: StepContext, direction: Direction): void {
     if (!this._root || !this._overlay || !this._tooltip) return;
 
     this._stopTargetWatch();
     this._ctx = ctx;
+    this._direction = direction;
+    this._clip = createClipper();
+    this._place(ctx.target);
 
     // Before any measurement: (un)locking removes or restores the scrollbar,
     // which changes the layout viewport the spotlight is drawn in.
@@ -221,6 +234,7 @@ export class TourRenderer implements EngineDelegate {
 
     // The step wants a target but none is usable yet (not mounted or still
     // hidden): float for now and watch the DOM for its appearance.
+    this._anchored = stage !== null;
     if (stage === null && ctx.step.target !== undefined && ctx.step.waitForTarget !== false) {
       this._startTargetWatch(ctx.step.waitForTarget);
     }
@@ -228,6 +242,7 @@ export class TourRenderer implements EngineDelegate {
 
   /** Re-syncs geometry with the current DOM state (scroll, resize, mutations). */
   refresh(): void {
+    this._clip = createClipper();
     this._sync();
   }
 
@@ -299,6 +314,17 @@ export class TourRenderer implements EngineDelegate {
     this._inerted = [];
   }
 
+  /** Keeps the root where the step can be seen: inside a native modal dialog if need be. */
+  private _place(target: Element | null): boolean {
+    if (!this._host?.place(target)) return false;
+    // The siblings to make inert are different ones now.
+    if (this._modalApplied) {
+      this._releaseInert();
+      this._applyInert();
+    }
+    return true;
+  }
+
   /** Applies the current step's `lockScroll` state (tour default or override). */
   private _syncScrollLock(): void {
     const wanted = this._ctx?.step.lockScroll ?? this._options.lockScroll;
@@ -335,6 +361,7 @@ export class TourRenderer implements EngineDelegate {
     this._tooltip?.destroy();
     this._root?.remove();
     this._root = null;
+    this._host = null;
     this._syncHostClass();
     this._overlay = null;
     this._tooltip = null;
@@ -346,14 +373,15 @@ export class TourRenderer implements EngineDelegate {
 
   /**
    * Current step target, re-resolved when the original element left the DOM
-   * (frameworks and widgets replace nodes wholesale). Selector and function
-   * refs resolve again; a direct Element ref cannot be recovered.
+   * (frameworks and widgets replace nodes wholesale) or stopped being rendered
+   * (a responsive page swaps to another copy). Selector and function refs
+   * resolve again; a direct Element ref cannot be recovered.
    */
   private _liveTarget(): Element | null {
     if (!this._ctx) return null;
 
     const current = this._ctx.target;
-    if (current && current.isConnected) return current;
+    if (current && current.isConnected && !isZeroRect(targetRect(current))) return current;
 
     const next = resolveTarget(this._ctx.step.target, this._options.root);
     const resolved = next && next.isConnected ? next : null;
@@ -386,7 +414,19 @@ export class TourRenderer implements EngineDelegate {
 
   private _stageRect(): Rect | null {
     const rect = this._targetRect();
-    return rect ? inflate(rect, this._options.overlay.padding) : null;
+    return rect ? this._cutout(this._ctx!.target!, rect) : null;
+  }
+
+  /**
+   * Cutout for an element: its visible part plus `overlay.padding`. An element
+   * scrolled out of its container gives an empty rect at the container's edge:
+   * nothing is lit, and the tooltip waits there instead of jumping to the center.
+   */
+  private _cutout(el: Element, rect: Rect): Rect {
+    const visible = this._clip(el, rect);
+    return visible !== rect && (visible.width === 0 || visible.height === 0)
+      ? { ...visible, width: 0, height: 0 }
+      : inflate(visible, this._options.overlay.padding);
   }
 
   /** Resolved extra highlight elements of the current step (step.highlight). */
@@ -397,14 +437,19 @@ export class TourRenderer implements EngineDelegate {
   }
 
   private _extraStages(): Rect[] {
-    return this._extraTargets()
-      .map((el) => targetRect(el))
-      .filter((rect) => !isZeroRect(rect))
-      .map((rect) => inflate(rect, this._options.overlay.padding));
+    return this._extraTargets().flatMap((el) => {
+      const rect = targetRect(el);
+      const stage = isZeroRect(rect) ? rect : this._cutout(el, rect);
+      return isZeroRect(stage) ? [] : [stage];
+    });
   }
 
   private _sync(): void {
     if (!this._ctx || !this._overlay || !this._tooltip) return;
+
+    // The dialog the tour had moved into was closed or removed, and the tour
+    // vanished with it: bring it back, focus included.
+    if (this._host?.isStranded() && this._place(this._liveTarget())) this._tooltip.focus();
 
     // Read phase first, then writes: interleaving getBoundingClientRect /
     // offsetWidth with style writes would force a reflow per layer on every
@@ -421,6 +466,17 @@ export class TourRenderer implements EngineDelegate {
       return;
     }
 
+    // The target went away in the middle of the step (a re-render with a
+    // loading state). Watch for its return, but never skip a step the user is
+    // already reading.
+    if (stage) {
+      this._anchored = true;
+    } else if (this._anchored) {
+      this._anchored = false;
+      const wait = this._ctx.step.waitForTarget;
+      if (wait) this._startTargetWatch({ ...wait, onTimeout: "float" });
+    }
+
     const size = this._tooltip.measure();
     const viewport = viewportRect();
 
@@ -433,6 +489,9 @@ export class TourRenderer implements EngineDelegate {
   private _presentAwaitedTarget(): void {
     const ctx = this._ctx;
     if (!ctx || !this._overlay || !this._tooltip) return;
+
+    this._anchored = true;
+    if (this._place(ctx.target)) this._tooltip.focus();
 
     if (ctx.target) {
       scrollTargetIntoView(ctx.target, { ...this._options.scroll, ...ctx.step.scroll });
@@ -460,40 +519,20 @@ export class TourRenderer implements EngineDelegate {
    */
   private _startTargetWatch(policy: WaitForTargetOptions): void {
     this._stopTargetWatch();
-    if (typeof MutationObserver === "undefined") return;
-
-    let frame = 0;
-    const observer = new MutationObserver(() => {
-      if (frame) return;
-      frame = raf(() => {
-        frame = 0;
-        this._sync();
-      });
-    });
-    const observeOptions: MutationObserverInit = {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["style", "class", "hidden"],
-    };
-    observer.observe(document.body, observeOptions);
-    // `subtree` on document.body stops at the shadow boundary, so a scoped
-    // ShadowRoot (or detached subtree) must be observed directly as well.
-    const scope = this._options.root;
-    if (scope && scope !== document && !document.body.contains(scope)) {
-      observer.observe(scope, observeOptions);
-    }
+    const stopWatching = watchDom(this._options.root, () => this._sync());
 
     const timer = window.setTimeout(() => {
-      const skip = policy.onTimeout === "skip";
       this._stopTargetWatch();
-      if (skip) this._hooks.onNext();
+      if (policy.onTimeout !== "skip") return;
+      // Keep going the way the user went: after Back, "next" would return them
+      // to the step they just left and make the earlier ones unreachable.
+      if (this._direction === "backward") this._hooks.onBack();
+      else this._hooks.onNext();
     }, policy.timeoutMs);
 
     this._targetWatch = {
       stop: () => {
-        observer.disconnect();
-        if (frame) caf(frame);
+        stopWatching();
         window.clearTimeout(timer);
       },
     };
@@ -591,8 +630,9 @@ export class TourRenderer implements EngineDelegate {
 
     const total = this._hooks.getTotal();
     const prefix = formatLabel(this._options.labels.stepAnnouncement, ctx.index + 1, total);
-    const title = ctx.step.title ? `: ${ctx.step.title}` : "";
-    const text = `${prefix}${title}`;
+    const { allowHTML, sanitize } = this._options;
+    const title = plainText(ctx.step.title ?? "", allowHTML, sanitize);
+    const text = title ? `${prefix}: ${title}` : prefix;
 
     if (repeat && live.textContent === text) {
       live.textContent = "";

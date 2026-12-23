@@ -64,6 +64,18 @@
   opacity: 1;
 }
 
+/* Inside a native modal dialog the root is a manual popover (top layer).
+   Undo the browser's popover box: it is still a full-viewport, invisible layer. */
+.tk-root[popover] {
+  width: auto;
+  height: auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: visible;
+  background: none;
+}
+
 /* Dark variant (graphite + teal): for dark host pages — `theme: "dark"`.
    `theme: "light"` needs no rules: light is the default.
    Keep in sync with the `theme: "auto"` dark half below. */
@@ -538,8 +550,13 @@
 .tk-hint-popover {
   position: fixed;
   pointer-events: auto;
-  max-width: 300px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  max-width: min(300px, calc(100vw - 16px));
   min-width: 200px;
+  /* Long text scrolls inside; the button below it must stay on screen. */
+  max-height: calc(100dvh - 16px);
   padding: 12px 14px;
   background: var(--tk-surface);
   color: var(--tk-text-secondary);
@@ -549,7 +566,14 @@
   line-height: 1.5;
 }
 
+.tk-hint-popover__content {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 .tk-hint-popover__button {
+  flex-shrink: 0;
   margin-top: 10px;
 }
 

@@ -2,12 +2,15 @@ import { resolveTarget } from "../core/engine";
 import { definedOnly, getDefaultOptions } from "../core/options";
 import type { OverlayOptions, ScrollOptions, TargetRef } from "../core/types";
 import { createAutoUpdater, type AutoUpdater } from "../geometry/autoUpdate";
+import { createClipper } from "../geometry/clip";
 import { inflate, targetRect, type Rect } from "../geometry/rect";
 import { scrollTargetIntoView } from "../geometry/scrollIntoView";
+import { watchDom } from "../geometry/watchDom";
 import { h, inHintPopover, raf } from "../ui/dom";
 import { activeElement } from "../ui/focus";
 import { acquireHostClass, HIGHLIGHT_ACTIVE_CLASS } from "../ui/hostFlags";
 import { SpotlightOverlay } from "../ui/overlay";
+import { mountRoot } from "../ui/root";
 
 export interface HighlightOptions {
   overlay?: Partial<OverlayOptions>;
@@ -91,28 +94,62 @@ export function highlight(target: TargetRef, options: HighlightOptions = {}): Hi
     options.classes?.overlay
   );
   root.append(overlay.el);
-  (options.container ?? document.body).append(root);
+  const host = mountRoot(root, options.container);
   raf(() => root.classList.add("tk-root--visible"));
 
   const releaseHostClass =
     options.hostClasses === false ? null : acquireHostClass(HIGHLIGHT_ACTIVE_CLASS);
 
+  let clip = createClipper();
+  /** The element the target resolved to last; `undefined` before the first look. */
+  let observed: Element | null | undefined;
+  let stopWatching: (() => void) | null = null;
+
+  /**
+   * Resolves the target and keeps the observers on it: a re-render replaces
+   * the node, and watching the dead one would miss every change after that.
+   * While there is nothing to observe, the DOM is watched for its return.
+   */
+  const track = (): Element | null => {
+    const found = resolveTarget(currentTarget, options.root);
+    const el = found?.isConnected ? found : null;
+    if (el !== observed) {
+      observed = el;
+      updater.setElements([el]);
+      host.place(el);
+    } else if (host.isStranded()) {
+      host.place(el);
+    }
+
+    if (el) {
+      stopWatching?.();
+      stopWatching = null;
+    } else {
+      stopWatching ??= watchDom(options.root, sync);
+    }
+    return el;
+  };
+
   const stageRect = (): Rect | null => {
-    const el = resolveTarget(currentTarget, options.root);
-    if (!el || !el.isConnected) return null;
+    const el = track();
+    if (!el) return null;
     const rect = targetRect(el);
     if (rect.width === 0 && rect.height === 0) return null;
-    return inflate(rect, overlayOptions.padding);
+
+    const visible = clip(el, rect);
+    const empty = visible !== rect && (visible.width === 0 || visible.height === 0);
+    return empty ? null : inflate(visible, overlayOptions.padding);
   };
 
   const present = (animate: boolean, scroll = true) => {
-    const el = resolveTarget(currentTarget, options.root);
+    clip = createClipper();
+    const el = track();
     if (el && scrollOptions && scroll) scrollTargetIntoView(el, scrollOptions);
     overlay.setStage(stageRect(), animate);
-    updater.setElements([el]);
   };
 
-  const updater: AutoUpdater = createAutoUpdater(() => overlay.refresh(stageRect()));
+  const sync = () => overlay.refresh(stageRect());
+  const updater: AutoUpdater = createAutoUpdater(sync);
 
   const onKeyDown = (e: KeyboardEvent) => {
     // Esc the host already consumed (its own dialog) must not also kill the
@@ -134,7 +171,8 @@ export function highlight(target: TargetRef, options: HighlightOptions = {}): Hi
 
     refresh() {
       if (!active) return;
-      overlay.refresh(stageRect());
+      clip = createClipper();
+      sync();
     },
 
     destroy() {
@@ -142,6 +180,7 @@ export function highlight(target: TargetRef, options: HighlightOptions = {}): Hi
       active = false;
       document.removeEventListener("keydown", onKeyDown);
       updater.stop();
+      stopWatching?.();
       overlay.destroy();
       root.remove();
       releaseHostClass?.();

@@ -48,6 +48,8 @@ export type {
   ButtonsOptions,
   CompleteReason,
   Direction,
+  ExitInfo,
+  ExitReason,
   Labels,
   OverlayOptions,
   Placement,

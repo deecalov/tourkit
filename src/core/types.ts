@@ -87,7 +87,11 @@ export interface ButtonsOptions {
 export interface WaitForTargetOptions {
   /** How long to keep watching for the target, in ms. */
   timeoutMs: number;
-  /** After the timeout: keep the floating step or skip to the next one. */
+  /**
+   * After the timeout: keep the floating step, or skip it in the direction the
+   * user was going (Back skips backwards). A target that was found and later
+   * disappears never skips the step.
+   */
   onTimeout: "float" | "skip";
 }
 
@@ -148,7 +152,10 @@ export interface Step extends StepInput {
 
 export interface TourOptions {
   steps: StepInput[];
-  /** Where the tour root is mounted. Defaults to `document.body`. */
+  /**
+   * Where the tour root is mounted. Defaults to `document.body`, and to the
+   * dialog itself while a step's target is inside a native modal `<dialog>`.
+   */
   container?: Element;
   /**
    * Scope for resolving string selectors and for scanning `[data-tour]`
@@ -271,6 +278,19 @@ export type Direction = "forward" | "backward";
 export type CompleteReason = "finished" | "skipped";
 
 /**
+ * Why a tour ended: completed (`finished`), closed with the × button
+ * (`skipped`), or ended without completing (`exited` — Esc, a backdrop click,
+ * `tour.exit()`).
+ */
+export type ExitReason = CompleteReason | "exited";
+
+export interface ExitInfo {
+  /** The step the tour ended on; `undefined` when no step was ever shown. */
+  index: number | undefined;
+  reason: ExitReason;
+}
+
+/**
  * A type alias (not an interface): aliases get an implicit index signature,
  * which satisfies the emitter's `EventMap` constraint while `keyof TourEvents`
  * stays a closed union — typos in event names fail to compile.
@@ -286,6 +306,6 @@ export type TourEvents = {
   }) => void | Promise<void>;
   stepChange: (e: StepContext) => void | Promise<void>;
   beforeExit: (e: { cancel(): void }) => void | Promise<void>;
-  exit: (e: Record<string, never>) => void | Promise<void>;
+  exit: (e: ExitInfo) => void | Promise<void>;
   complete: (e: { reason: CompleteReason }) => void | Promise<void>;
 };

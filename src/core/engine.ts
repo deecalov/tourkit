@@ -1,5 +1,14 @@
+import { isElementHidden } from "../ui/dom";
 import { Emitter } from "./emitter";
-import type { CompleteReason, Direction, Step, StepContext, TargetRef, TourEvents } from "./types";
+import type {
+  CompleteReason,
+  Direction,
+  ExitReason,
+  Step,
+  StepContext,
+  TargetRef,
+  TourEvents,
+} from "./types";
 
 export type EngineState = "idle" | "active";
 
@@ -15,17 +24,40 @@ export interface EngineDelegate {
   unmount(): void | Promise<void>;
 }
 
+/** Refs already reported as broken: they are resolved again on every resync. */
+const reportedRefs = new Set<string>();
+
 /**
  * Resolves a step target. String selectors are queried inside `scope`, which
  * defaults to the document — pass a `ShadowRoot` to reach elements a plain
  * `document.querySelector` cannot see. Element and function refs ignore it.
+ *
+ * Of several matches the first visible one wins: responsive pages often carry
+ * a hidden desktop and a visible mobile copy under one class. With nothing
+ * visible the first match is returned, so it can be watched until it shows.
+ *
+ * Never throws. An invalid selector (`#:r1:` built from React's `useId`) or a
+ * failing function is reported once and counts as a missing target — inside a
+ * transition the error would strand the tour between two steps.
  */
 export function resolveTarget(ref: TargetRef | undefined, scope?: ParentNode): Element | null {
   if (!ref) return null;
-  if (typeof ref === "function") return ref();
-  if (typeof ref !== "string") return ref;
-  const root = scope ?? (typeof document !== "undefined" ? document : null);
-  return root ? root.querySelector(ref) : null;
+  try {
+    if (typeof ref === "function") return ref() ?? null;
+    if (typeof ref !== "string") return ref;
+
+    const root = scope ?? (typeof document !== "undefined" ? document : null);
+    const first = root?.querySelector(ref) ?? null;
+    if (!first || !isElementHidden(first)) return first;
+    return Array.from(root!.querySelectorAll(ref)).find((el) => !isElementHidden(el)) ?? first;
+  } catch (error) {
+    const key = String(ref);
+    if (!reportedRefs.has(key)) {
+      reportedRefs.add(key);
+      console.error(`[tourkit] cannot resolve target ${key}`, error);
+    }
+    return null;
+  }
 }
 
 /**
@@ -49,6 +81,8 @@ export class TourEngine {
   private _state: EngineState = "idle";
   private _steps: Step[] = [];
   private _index: number | undefined;
+  /** Direction of the last step change, so a re-render keeps it. */
+  private _direction: Direction = "forward";
   private _queue: Promise<unknown> = Promise.resolve();
   /**
    * Bumped by `forceIdle()`. A transition remembers the generation it was
@@ -192,7 +226,7 @@ export class TourEngine {
 
       this._index = index;
       const target = resolveTarget(step.target, this._getScope());
-      await this._delegate.showStep({ index, step, target }, "forward");
+      await this._delegate.showStep({ index, step, target }, this._direction);
     });
   }
 
@@ -215,7 +249,7 @@ export class TourEngine {
     if (!(await this._requestExit(live))) return false;
     await this.events.emit("complete", { reason });
     if (!live()) return false;
-    return this._teardown(live);
+    return this._teardown(live, reason);
   }
 
   private async _goTo(to: number, live: () => boolean): Promise<boolean> {
@@ -256,6 +290,7 @@ export class TourEngine {
     }
 
     this._index = to;
+    this._direction = direction;
     await this._delegate.showStep(ctx, direction);
     if (!live()) return false;
     if (step.onShown) {
@@ -270,7 +305,7 @@ export class TourEngine {
   private async _exit(force: boolean, live: () => boolean): Promise<boolean> {
     if (this._state === "idle") return false;
     if (!force && !(await this._requestExit(live))) return false;
-    return this._teardown(live);
+    return this._teardown(live, "exited");
   }
 
   /** Emits the cancellable `beforeExit` guard; `false` means "stay active". */
@@ -285,14 +320,15 @@ export class TourEngine {
   }
 
   /** False when a forceIdle() interrupted the unmount (destroy() mid fade-out). */
-  private async _teardown(live: () => boolean): Promise<boolean> {
+  private async _teardown(live: () => boolean, reason: ExitReason): Promise<boolean> {
+    const index = this._index;
     await this._delegate.unmount();
     // destroy() already reset everything, and a run started since then must
     // neither be reset nor hear an `exit` that is not its own.
     if (!live()) return false;
     this._index = undefined;
     this._state = "idle";
-    await this.events.emit("exit", {});
+    await this.events.emit("exit", { index, reason });
     return true;
   }
 }

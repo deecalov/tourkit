@@ -61,6 +61,67 @@ describe("createAutoUpdater", () => {
   });
 });
 
+describe("following an element in motion", () => {
+  const frames = async (count: number) => {
+    for (let i = 0; i < count; i++) await nextFrame();
+  };
+
+  const mount = () => {
+    const parent = document.createElement("div");
+    const el = document.createElement("div");
+    parent.append(el);
+    document.body.append(parent);
+    let x = 0;
+    el.getBoundingClientRect = () => ({ x, y: 0, width: 10, height: 10 }) as DOMRect;
+    return { parent, el, moveTo: (value: number) => (x = value) };
+  };
+
+  it("keeps calling back while the element moves and stops once it rests", async () => {
+    const { el, moveTo } = mount();
+    const callback = vi.fn();
+    const updater = createAutoUpdater(callback);
+    updater.setElements([el]);
+    await nextFrame();
+    expect(callback).not.toHaveBeenCalled(); // at rest: measured, nothing to report
+
+    for (const x of [5, 10, 15]) {
+      moveTo(x);
+      await nextFrame();
+    }
+    expect(callback.mock.calls.length).toBeGreaterThanOrEqual(2);
+
+    await frames(10);
+    const settled = callback.mock.calls.length;
+    moveTo(99); // no signal: nobody is polling any more
+    await frames(3);
+    expect(callback).toHaveBeenCalledTimes(settled);
+    updater.stop();
+  });
+
+  it("resumes on a transition of an ancestor, not of an unrelated element", async () => {
+    const { parent, el } = mount();
+    const other = document.createElement("div");
+    document.body.append(other);
+    const callback = vi.fn();
+    const updater = createAutoUpdater(callback);
+    updater.setElements([el]);
+    await frames(10);
+
+    other.dispatchEvent(new Event("transitionstart", { bubbles: true }));
+    await nextFrame();
+    expect(callback).not.toHaveBeenCalled();
+
+    parent.dispatchEvent(new Event("transitionstart", { bubbles: true }));
+    await nextFrame();
+    expect(callback).toHaveBeenCalledOnce();
+
+    updater.stop();
+    parent.dispatchEvent(new Event("transitionend", { bubbles: true }));
+    await nextFrame();
+    expect(callback).toHaveBeenCalledOnce();
+  });
+});
+
 describe("autoUpdate (compat wrapper)", () => {
   it("returns a cleanup that detaches everything", async () => {
     const callback = vi.fn();

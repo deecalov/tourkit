@@ -125,16 +125,22 @@ test.describe("nested scroll containers", () => {
       });
 
     await page.evaluate(() => {
-      document.getElementById("scroll-box")!.scrollTop = 400;
+      document.getElementById("scroll-box")!.scrollTop = 500;
     });
     // autoUpdate listens to scroll in the capture phase, so container scrolling
     // resyncs the cutout on the next frame.
     await expect.poll(offsetFromTarget, { timeout: 3000 }).toBeLessThan(2);
 
     await page.evaluate(() => {
-      document.getElementById("scroll-box")!.scrollTop = 0;
+      document.getElementById("scroll-box")!.scrollTop = 540;
     });
     await expect.poll(offsetFromTarget, { timeout: 3000 }).toBeLessThan(2);
+
+    // Scrolled out of the box: nothing outside of it may be lit instead.
+    await page.evaluate(() => {
+      document.getElementById("scroll-box")!.scrollTop = 0;
+    });
+    await expect(page.locator(".tk-overlay__ring")).toHaveAttribute("d", "");
 
     await page.keyboard.press("Escape");
   });

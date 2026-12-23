@@ -21,18 +21,20 @@ function readPlacement(el: Element, attr: string): Placement | undefined {
 
 /** Applies tour-level defaults to raw step inputs. */
 export function normalizeSteps(inputs: StepInput[], options: TourOptions): Step[] {
-  return (
-    inputs
-      // A step needs either text content or a custom renderer (step- or tour-level).
-      .filter((input) => Boolean(input.content) || Boolean(input.renderStep ?? options.renderStep))
-      .map((input) => ({
-        ...input,
-        placement: input.placement ?? (input.target ? options.placement : "center"),
-        disableInteraction: input.disableInteraction ?? options.disableInteraction,
-        lockScroll: input.lockScroll ?? options.lockScroll,
-        waitForTarget: resolveWaitForTarget(options.waitForTarget, input.waitForTarget),
-      }))
-  );
+  return inputs
+    .filter((input, i) => {
+      // A step needs a title, text content or a custom renderer (step- or tour-level).
+      if (input.content || input.title || (input.renderStep ?? options.renderStep)) return true;
+      console.warn(`[tourkit] step ${i + 1} has no title, content or renderStep; dropped.`);
+      return false;
+    })
+    .map((input) => ({
+      ...input,
+      placement: input.placement ?? (input.target ? options.placement : "center"),
+      disableInteraction: input.disableInteraction ?? options.disableInteraction,
+      lockScroll: input.lockScroll ?? options.lockScroll,
+      waitForTarget: resolveWaitForTarget(options.waitForTarget, input.waitForTarget),
+    }));
 }
 
 export interface FromDataAttributesOptions {

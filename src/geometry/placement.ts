@@ -23,7 +23,7 @@ export const defaultPlacementConfig: PlacementConfig = {
 };
 
 export interface ResolvedPlacement {
-  /** Final side after flipping, or "center" when nothing fits / no target. */
+  /** Final side after flipping, or "center" without a target / with one that fills the screen. */
   side: Side | "center";
   align: Align;
   x: number;
@@ -31,7 +31,7 @@ export interface ResolvedPlacement {
   /**
    * Arrow offset along the tooltip edge (distance from the tooltip's
    * left edge for top/bottom sides, from the top edge for left/right).
-   * `null` for centered placement (no arrow).
+   * `null` when there is no arrow: centered, or overlapping the target.
    */
   arrow: number | null;
 }
@@ -109,8 +109,9 @@ function centered(tooltip: Size, viewport: Rect, cfg: PlacementConfig): Resolved
 
 /**
  * Resolves the tooltip position in three passes:
- * 1. flip  — keep the desired side if it fits, otherwise walk `precedence`,
- *            falling back to "center" when no side has room;
+ * 1. flip  — keep the desired side if it fits, otherwise walk `precedence`;
+ *            when no side has room, dock to the viewport edge that covers the
+ *            target least, or center when that would not help much;
  * 2. shift — clamp the cross-axis coordinate into the viewport;
  * 3. arrow — project the target center onto the tooltip edge and clamp it
  *            away from the corners.
@@ -129,21 +130,41 @@ export function resolvePlacement(
     return centered(tooltip, viewport, cfg);
   }
 
-  const { side: desiredSide, align } = parsePlacement(desired);
+  const { side: desiredSide, align } = parsePlacement(desired) as { side: Side; align?: Align };
+  const sides = [desiredSide, ...precedence.filter((side) => side !== desiredSide)];
 
-  let side: Side | "center" = "center";
-  if (desiredSide !== "center" && fits(desiredSide, target, tooltip, viewport, cfg)) {
-    side = desiredSide;
-  } else {
-    const candidates = precedence.filter((s) => s !== desiredSide);
-    const found = candidates.find((s) => fits(s, target, tooltip, viewport, cfg));
-    if (found) side = found;
+  const roomy = sides.find((side) => fits(side, target, tooltip, viewport, cfg));
+  if (roomy) return beside(roomy, align, target, tooltip, viewport, cfg);
+
+  let best = centered(tooltip, viewport, cfg);
+  // Leaving the center has to pay off: over a target that fills the screen an
+  // edge uncovers a few pixels at best and only looks misplaced.
+  let least = overlap(best, tooltip, target) * 0.75;
+  for (const side of sides) {
+    const docked = dock(
+      beside(side, align, target, tooltip, viewport, cfg),
+      tooltip,
+      viewport,
+      cfg
+    );
+    const covered = overlap(docked, tooltip, target);
+    if (covered < least) {
+      best = docked;
+      least = covered;
+    }
   }
+  return best;
+}
 
-  if (side === "center") {
-    return centered(tooltip, viewport, cfg);
-  }
-
+/** Position next to the target on the given side: shift and arrow passes. */
+function beside(
+  side: Side,
+  align: Align | undefined,
+  target: Rect,
+  tooltip: Size,
+  viewport: Rect,
+  cfg: PlacementConfig
+): ResolvedPlacement {
   const isVertical = side === "top" || side === "bottom";
 
   // Main axis: fixed offset from the target on the chosen side.
@@ -194,4 +215,31 @@ export function resolvePlacement(
     y: isVertical ? main : cross,
     arrow,
   };
+}
+
+/** Pulls a position that sticks out of the viewport back to its edge. */
+function dock(
+  placed: ResolvedPlacement,
+  tooltip: Size,
+  viewport: Rect,
+  cfg: PlacementConfig
+): ResolvedPlacement {
+  const inside = (value: number, start: number, length: number, size: number): number =>
+    clamp(value, start + cfg.viewportPadding, start + length - size - cfg.viewportPadding);
+
+  return {
+    ...placed,
+    x: inside(placed.x, viewport.x, viewport.width, tooltip.width),
+    y: inside(placed.y, viewport.y, viewport.height, tooltip.height),
+    // It lies over the target now: an arrow would point into its own tooltip.
+    arrow: null,
+  };
+}
+
+/** Area of the target the tooltip would cover. */
+function overlap(at: { x: number; y: number }, tooltip: Size, target: Rect): number {
+  const width = Math.min(at.x + tooltip.width, target.x + target.width) - Math.max(at.x, target.x);
+  const height =
+    Math.min(at.y + tooltip.height, target.y + target.height) - Math.max(at.y, target.y);
+  return Math.max(0, width) * Math.max(0, height);
 }
