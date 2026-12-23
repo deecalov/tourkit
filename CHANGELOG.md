@@ -1,5 +1,70 @@
 # Changelog
 
+## Unreleased
+
+What real pages do to a running tour: they re-render, scroll inside panels,
+animate, open native dialogs and pass selectors that do not parse. Every defect
+below was first reproduced by a failing test, the layout ones in a browser.
+
+### Fixed
+
+- **A target that cannot be resolved no longer breaks the tour.** An invalid
+  selector (`#:r1:` from React's `useId`) rejected `start()` and left an empty
+  overlay on the page; a throwing target function made Next do nothing, without
+  an error anywhere. Both are now reported once and treated as a missing target.
+- **`start({ replace: true })` called several times at once** — a double click
+  on a launcher — put several tours on screen. The last call wins, a tour that
+  is still starting is replaced too, and `exit()` / `destroy()` cancel a start
+  that is waiting for the previous tour.
+- **A target that disappears and returns mid-step** is spotlighted again. The
+  step used to stay floating until the next scroll or resize.
+- **Steps inside `<dialog>.showModal()`** were covered by the dialog and could
+  not be clicked. The tour root (and `highlight()`) moves into the dialog for
+  such a step and comes back afterwards. An explicit `container` is respected.
+- **The tooltip no longer lands on top of a large target.** Without room on any
+  side it docks to the screen edge that covers the target least instead of
+  centering; over a target that fills the screen it is still centered.
+- **The spotlight stays inside scroll containers.** Only the visible part of a
+  target is lit; one scrolled out of its container lights nothing instead of its
+  neighbours.
+- **CSS animations and transitions are followed.** A panel sliding in kept its
+  spotlight where the target was on the first frame.
+- **A selector whose first match is hidden** uses the first visible match.
+- **Back over a missing step** with `waitForTarget.onTimeout: "skip"` continues
+  backwards instead of returning to the step the user just left.
+- **Hints:** a marker appears when its target is mounted after `render()`,
+  follows it through repeated re-renders (it lost track after the first one) and
+  hides while the target is scrolled out of its container. `open()` without a
+  usable target warns instead of opening a popover in the corner of the screen,
+  and a long popover scrolls inside, keeping its button reachable.
+- **`highlight()`** follows its target through repeated re-renders as well.
+- **Accessibility:** an HTML title is announced as plain text, without its tags;
+  scrolling to a target is instant under `prefers-reduced-motion`.
+- **A step with only a title** is shown. It was dropped silently; a step with
+  neither title, content nor `renderStep` is still dropped, now with a warning.
+
+### New
+
+- **`exit` reports `{ index, reason }`**: the step the tour ended on and
+  `"finished"`, `"skipped"` or `"exited"`. `tour.index` is already cleared by
+  then, so drop-off could not be measured. Types: `ExitInfo`, `ExitReason`.
+- **intro.js adapter:** `introJs.hint()` takes `setOptions` / `setOption` /
+  `setHints` / `addHint` and has `getHints`, `getHint`, `hideHintDialog`,
+  `refresh`, `isActive`, `isRendered`; the hint methods also work on the
+  `introJs()` object, as in versions before 8.
+- `HintOpenOptions` is exported from `sitetourkit/hints`.
+
+### Changed
+
+- `resolveTarget()` (headless API) returns `null` instead of throwing.
+- Bundle budgets raised for the fixes (brotli): core 11.5 → 13 KB (actual
+  12.7), `index.global.js` 12 → 13.5, hints 6 → 6.5, intro.js adapter 15 → 17
+  and its global build 16 → 17.5.
+
+### Documentation
+
+- React and Vue recipes, native dialogs, drop-off analytics.
+
 ## 0.7.2 — 2026-11-17
 
 Fixes from a post-0.7 audit of the library. Every defect below was first

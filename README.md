@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/deecalov/tourkit/actions/workflows/ci.yml/badge.svg)](https://github.com/deecalov/tourkit/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/sitetourkit)](https://www.npmjs.com/package/sitetourkit)
-[![bundle size](https://img.shields.io/badge/core-10.7%20KB%20brotli-blue)](#)
+[![bundle size](https://img.shields.io/badge/core-12.7%20KB%20brotli-blue)](#)
 [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 Lightweight, dependency-free product tours and onboarding walkthroughs.
@@ -12,20 +12,21 @@ Visit [sitetour.dev](https://sitetour.dev/) for a live tour and integration exam
 Try the [interactive playground](https://sitetour.dev/demo/) to explore tours, hints and themes.
 
 - **SVG spotlight** instead of z-index hacks — works inside `transform`/`filter` stacking contexts, never mutates your DOM.
-- **Async targets (SPA-ready)**: steps wait for lazily mounted elements and the spotlight flows to them when they appear (`waitForTarget`); no "element not found" failures.
+- **Async targets (SPA-ready)**: steps wait for lazily mounted elements and the spotlight flows to them when they appear (`waitForTarget`), also when a re-render takes a target away mid-step; no "element not found" failures.
 - **Interactive steps**: `advanceOn` moves the tour forward when the user clicks the highlighted element; `highlight()` spotlights anything without a tour.
-- **Viewport-based positioning** with flip / shift / arrow and graceful fallback to a centered dialog.
+- **Viewport-based positioning** with flip / shift / arrow; without room on any side the tooltip docks to the screen edge that covers the target least.
+- **Native `<dialog>` support**: a step inside a `showModal()` dialog is shown above it, not trapped underneath.
 - **Accessible by default**: real `<button>`s, focus trap and restore, `aria-live` step announcements, full keyboard support, `prefers-reduced-motion`, Windows High Contrast (forced-colors), opt-in modal mode (`inert`) and scroll locking. Steps that allow interacting with the target include it in the Tab cycle — including targets inside open shadow roots.
 - **XSS-safe by default**: step content is rendered as plain text unless you opt in with `allowHTML` (with an optional `sanitize` hook). CSP-friendly: external CSS or `injectStyles({ nonce })`.
 - **Fits anywhere**: shadow DOM via `root`, `<script>` tags via per-entry global builds, and a DOM-free `TourEngine` for custom UIs.
-- **Small**: core ~10.7 KB brotli + ~3.8 KB CSS (brotli), zero runtime dependencies, ESM / CJS / IIFE (global) builds, SSR-safe imports. Optional entries: hints, intro.js migration adapter, locales, style injector.
+- **Small**: core ~12.7 KB brotli + ~3.9 KB CSS (brotli), zero runtime dependencies, ESM / CJS / IIFE (global) builds, SSR-safe imports. Optional entries: hints, intro.js migration adapter, locales, style injector.
 
 ## Comparison
 
 |                                          | TourKit                       | driver.js             | Shepherd.js       | intro.js                      |
 | ---------------------------------------- | ----------------------------- | --------------------- | ----------------- | ----------------------------- |
 | License                                  | **MIT**                       | MIT                   | AGPL / commercial | AGPL / commercial             |
-| Core size (compressed)                   | ~10.7 KB                      | ~5 KB                 | ~25 KB            | ~29 KB                        |
+| Core size (compressed)                   | ~12.7 KB                      | ~5 KB                 | ~25 KB            | ~29 KB                        |
 | Waits for async targets                  | **Yes**                       | No                    | No                | No                            |
 | Hints (beacons)                          | **Yes**                       | No                    | No                | Yes                           |
 | Show-once / progress persistence         | **Yes**                       | No                    | No                | Cookie-based                  |
@@ -148,11 +149,13 @@ Matched intro.js behaviors: boundary button hiding (`hidePrev`/`hideNext`),
 `goToStepNumber()` by explicit `data-step` number, completion reasons
 (`"done"` / `"end"` / `"skip"`), no `oncomplete` when closing mid-tour,
 HTML step content by default, restart semantics of repeated `start()`,
-`getOption` / `getSteps` / `getStep` / `clone` / `setDontShowAgain`.
+`getOption` / `getSteps` / `getStep` / `clone` / `setDontShowAgain`; hints from
+markup or `setOptions({ hints })` / `addHint()`, on `introJs.hint()` and on the
+pre-8 `introJs()` object alike.
 
 Known gaps (use the native API instead): `onhighlight*` callbacks, floating
-helper layer options (`helperLayer*`), per-hint programmatic `addHint()`,
-`hideHintDialog()`, cookie-based persistence (localStorage is used). The
+helper layer options (`helperLayer*`), `hintAutoRefreshInterval` (markers follow
+their targets anyway), cookie-based persistence (localStorage is used). The
 adapter renders step content as HTML (intro.js contract) — pass
 `tooltipRenderAsHtml: false`, or a `sanitize` function, for untrusted data.
 
@@ -277,7 +280,9 @@ is the deliberate trade for stable, individually copyable filenames.
 
 Event order on finishing or skipping: `beforeExit` (cancellable guard) →
 `complete` → `exit`. A cancelled `beforeExit` keeps the tour active and no
-`complete` is reported.
+`complete` is reported. `exit` carries `{ index, reason }` — the step the user
+left on and `"finished"`, `"skipped"` (the × button) or `"exited"` (Esc,
+backdrop, `tour.exit()`) — which is what a drop-off report needs.
 
 Buttons: `buttons.doneOnLast` turns Next into Done on the last step;
 `buttons.hideBackOnFirst` / `buttons.hideNextOnLast` hide the boundary
@@ -298,10 +303,11 @@ Multi-page tours: `getPersistedProgress(key, storage?)` reports the saved step
 index without touching the storage format, so a host can offer "continue where
 you left off" before building the tour.
 
-Auto-update tracks scrolling in any container, window/element resizes and
-document layout shifts. Pure CSS `transform` changes or sibling reordering
-that leave every observed size untouched are not detectable — call
-`tour.refresh()` after such mutations.
+Auto-update tracks scrolling in any container, window/element resizes, document
+layout shifts and CSS animations or transitions that move the target. A
+`transform` set without a transition, or sibling reordering that leaves every
+observed size untouched, is not detectable — call `tour.refresh()` after such
+mutations.
 
 Theming: the default look is light (matches light host pages); a dark graphite variant is available via `theme: "dark"`, and `theme: "auto"` follows `prefers-color-scheme`. Customize with CSS custom properties on `.tk-root` (`--tk-accent`, `--tk-surface`, ...). The active breadcrumb is a large circle showing the step number. Mobile-ready: the tooltip clamps to the viewport, controls grow on coarse pointers.
 

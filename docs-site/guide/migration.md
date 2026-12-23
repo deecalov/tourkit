@@ -29,9 +29,13 @@ button hiding (`hidePrev`/`hideNext`), `goToStepNumber()` by explicit
 `oncomplete` when closing mid-tour, HTML content by default and restart
 semantics of repeated `start()`.
 
+Hints work from `data-hint` markup, `setOptions({ hints })` or `addHint()`, on
+`introJs.hint()` and on the pre-8 `introJs()` object (`introJs().addHints()`).
+Hint options take effect on the next `addHints()` / `render()`.
+
 Known gaps (use the native API instead): `onhighlight*` callbacks,
-`helperLayer*` options, per-hint programmatic `addHint()`,
-`hideHintDialog()`, cookie persistence (localStorage is used). The adapter
+`helperLayer*` options, `hintAutoRefreshInterval` (markers follow their targets
+anyway), cookie persistence (localStorage is used). The adapter
 renders content as HTML (intro.js contract) — sanitize model data or pass
 `tooltipRenderAsHtml: false`.
 

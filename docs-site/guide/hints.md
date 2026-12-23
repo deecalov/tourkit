@@ -64,8 +64,14 @@ respected — the marker mounts hidden.
 | `destroy()`                         | full teardown                                                          |
 | `on("open" \| "dismiss", cb)`       | events                                                                 |
 
-Markers hide automatically while their target is disconnected or hidden
-(zero rect) and come back when it reappears.
+Markers hide automatically while their target is missing, hidden or scrolled out
+of its container, and come back when it reappears — including targets mounted
+after `render()` and nodes a framework replaced. While a target is missing, new
+elements in the document are watched for (one check per frame at most).
+
+`open(i)` needs something to point at: with a missing or hidden target it logs a
+warning and does nothing. A marker hidden with `hide(i)` can still be opened from
+code. Long content scrolls inside the popover, so its button stays on screen.
 
 A click on a visible marker never scrolls the page. A programmatic
 `open(i)` may need to: the marker can sit below the fold, and the popover

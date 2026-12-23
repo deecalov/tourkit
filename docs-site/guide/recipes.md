@@ -28,6 +28,53 @@ await tour.start();
 For full page reloads (MPA) `persistProgress` alone is enough — `start()` on
 the next page resumes from the stored index.
 
+## React
+
+No wrapper is needed: a tour is an object with a lifecycle, which is what an
+effect manages. `destroy()` cancels a pending start, so StrictMode's double
+effect mounts one tour.
+
+```tsx
+import { useEffect, useRef } from "react";
+import { createTour } from "sitetourkit";
+import "sitetourkit/styles.css";
+
+function Editor({ firstVisit }: { firstVisit: boolean }) {
+  const save = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!firstVisit) return;
+    const tour = createTour({
+      showOnce: { key: "tour:editor" },
+      steps: [{ target: () => save.current, title: "Saving", content: "Your draft lives here." }],
+    });
+    void tour.start({ replace: true });
+    return () => tour.destroy();
+  }, [firstVisit]);
+
+  return <button ref={save}>Save</button>;
+}
+```
+
+Point steps at a ref, as above, or at a `data-*` selector. An id from `useId()`
+may need `CSS.escape(id)`: React 18 generates `:r1:`, which is not a valid
+selector as it stands.
+
+## Vue
+
+With Vue 3.5 or newer; before that use a plain `ref()` as the template ref.
+
+```ts
+import { onBeforeUnmount, onMounted, useTemplateRef } from "vue";
+import { createTour } from "sitetourkit";
+
+const save = useTemplateRef<HTMLElement>("save"); // <button ref="save">
+const tour = createTour({ steps: [{ target: () => save.value, content: "Save here." }] });
+
+onMounted(() => void tour.start({ replace: true }));
+onBeforeUnmount(() => tour.destroy());
+```
+
 ## Tour chains
 
 ```ts
@@ -47,7 +94,8 @@ Every lifecycle point is an event — pipe them into any tracker:
 tour.on("start", () => analytics.track("tour_started"));
 tour.on("stepChange", ({ index }) => analytics.track("tour_step", { index }));
 tour.on("complete", ({ reason }) => analytics.track("tour_completed", { reason }));
-tour.on("exit", () => analytics.track("tour_closed"));
+// Drop-off: which step people leave on, and how.
+tour.on("exit", ({ index, reason }) => analytics.track("tour_closed", { index, reason }));
 ```
 
 `complete` fires only for real completions (Done / skip button /

@@ -36,8 +36,17 @@ How it works:
   the step floats until it actually renders.
 - The engine's transition queue is never blocked: Esc, Next, Back and
   `exit()` all work while waiting.
-- On timeout, `"float"` (default) simply stops watching; `"skip"` advances to
-  the next step. On the **last** step "advancing" means finishing the tour:
+- A target that disappears in the middle of a step — a re-render with a loading
+  state — is watched for again: the step floats meanwhile and re-anchors when
+  the element returns. `"skip"` does not apply here, the user is already
+  reading the step.
+- Of several matches for a selector the first **visible** one is used, so a
+  hidden desktop menu does not shadow its mobile twin.
+- An invalid selector or a target function that throws is reported once in the
+  console and treated as a missing target.
+- On timeout, `"float"` (default) simply stops watching; `"skip"` moves on in
+  the direction the user was going, so Back over a missing step continues
+  backwards. On the **last** step "advancing" means finishing the tour:
   `complete` fires with `reason: "finished"` and `showOnce` is marked, exactly
   as if the user had pressed Done. Use `"float"` there if that is not what you
   want.
@@ -107,8 +116,8 @@ spot.refresh(); // re-sync after a manual layout change
 spot.destroy(); // or let Esc / a backdrop click dismiss it
 ```
 
-The spotlight follows its target on scroll/resize just like a tour step and
-uses the same theming (`theme`, `zIndex`, CSS variables).
+The spotlight follows its target on scroll, resize and re-render just like a
+tour step and uses the same theming (`theme`, `zIndex`, CSS variables).
 
 ## Programmatic completion
 

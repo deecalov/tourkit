@@ -20,9 +20,15 @@ highlighted elements. Consequences:
 All geometry lives in layout-viewport coordinates (`position: fixed` +
 `getBoundingClientRect`). Scrolling in any container, window resizes and
 element resizes are tracked by one rAF-coalesced auto-updater; the tooltip
-and cutout follow the target with zero drift. Pure CSS `transform` changes
-that leave every observed size untouched are the one thing it cannot see —
-call `tour.refresh()` after such mutations.
+and cutout follow the target with zero drift. After a step change, and whenever
+a CSS animation or transition starts on the target or an ancestor, the target is
+followed frame by frame until it comes to rest — a panel that slides in keeps
+its spotlight. What it cannot see is a `transform` set without a transition, or
+siblings reordered without any size change: call `tour.refresh()` after those.
+
+Only the **visible part** of a target is lit. A table taller than its scroller
+gets a cutout the size of the scroller, and a target scrolled out of its
+container gets none, instead of a hole over whatever happens to be there.
 
 ::: warning Container caveat
 The tour root is `position: fixed`. If you mount it into a custom
@@ -31,14 +37,28 @@ to that container and coordinates will be wrong. Keep the default
 (`document.body`) unless you know the container is "clean".
 :::
 
+## Native modal dialogs
+
+A `<dialog>` opened with `showModal()` is painted in the browser's top layer and
+makes the rest of the page inert: no `z-index` gets above it. When a step's
+target is inside such a dialog, the tour root moves into the dialog (as a manual
+popover where supported, so the dialog's own `transform` and `overflow` do not
+affect it) and returns to the page afterwards. The same goes for a floating step
+shown while a modal dialog is open. `highlight()` behaves alike.
+
+An explicit `container` switches this off: the root stays where you put it.
+Hints are mounted once for the whole page — for markers inside a dialog create a
+separate instance with `createHints({ container: dialog, hints })`.
+
 ## Placement
 
 `Placement = top | bottom | left | right` (each with optional `-start` /
 `-end`) or `center`. The solver works in three passes: **flip** (walk
 `placementPrecedence` when the desired side does not fit), **shift** (clamp
 into the viewport) and **arrow** (aim at the target center, stay off the
-rounded corners). When nothing fits, the tooltip falls back to a centered
-dialog. `start`/`end` are logical and mirror automatically in RTL contexts.
+rounded corners). When no side has room — a large card on a phone — the tooltip
+docks to the screen edge that covers the target least, without an arrow. Over a
+target that fills the screen it stays centered. `start`/`end` are logical and mirror automatically in RTL contexts.
 
 The tooltip anchors to the **spotlight cutout** (target rect +
 `overlay.padding`), not to the raw element, so the arrow always points at the
@@ -48,7 +68,8 @@ visible frame.
 
 Before a step is shown, its target is scrolled into view with the native
 `scrollIntoView` (`scroll.block`, `scroll.behavior`), unless it is already
-comfortably visible: inside the viewport by `scroll.padding` vertically, and
+comfortably visible (and jumps there without animation under
+`prefers-reduced-motion`): inside the viewport by `scroll.padding` vertically, and
 not scrolled out of a nested scroller such as a sidebar or a list. Widgets
 with `overflow: hidden` (carousels, truncated text) are left alone.
 
@@ -69,7 +90,7 @@ on “Next” cannot race. All handlers may be async and are awaited.
 | `stepChange`       | after the step is rendered                                                          |
 | `beforeExit`       | cancellable guard; runs **before** `complete`                                       |
 | `complete`         | `reason: "finished" \| "skipped"`; Esc / backdrop click exit **without** completing |
-| `exit`             | always last                                                                         |
+| `exit`             | always last; `{ index, reason }`, where `reason` adds `"exited"` to the above       |
 
 Completion paths: the Done button / `next()` past the last step / programmatic
 [`tour.complete()`](/api/) → `"finished"`; the × button → `"skipped"`.
